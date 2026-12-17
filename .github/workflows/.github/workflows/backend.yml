@@ -1,0 +1,82 @@
+
+name: Backend tests
+
+# Supported repository layouts (checked in this order):
+# 1. void-chat-phase1.zip at the repository root -> extracted to ./extracted/voidchat
+# 2. a ./voidchat directory at the root
+# 3. android/ and backend/ directly at the root
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ZIP_NAME: void-chat-phase1.zip
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Used by #[sqlx::test], which creates a throw-away database per test (needs a superuser).
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project
+        id: proj
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "$ZIP_NAME" ]; then
+            rm -rf extracted && mkdir extracted && unzip -q "$ZIP_NAME" -d extracted
+            P=extracted/voidchat
+          elif [ -d voidchat/backend ]; then
+            P=voidchat
+          else
+            P=.
+          fi
+          test -d "$P/backend" || { echo "::error::backend directory not found in '$P'"; exit 1; }
+          echo "Project directory: $P"
+          echo "dir=$P" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.proj.outputs.dir }}/backend
+
+      - name: Build
+        shell: bash
+        env:
+          PROJECT: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT/backend"
+          cargo build --all-targets
+
+      - name: Unit + integration tests
+        shell: bash
+        env:
+          PROJECT: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT/backend"
+          cargo test --all-targets
