@@ -3,50 +3,56 @@ name: VOID CHAT P2 - Android APK
 
 on:
   push:
-    branches: [main, master]
   pull_request:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  ZIP_NAME: "Void chat p2.zip"
-
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract P2 project
+      - name: Locate P2 project
+        id: proj
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "::error::P2 ZIP not found: $ZIP_NAME"
+          ZIP="Void chat p2.zip"
+          P=""
+
+          if [ -f "$ZIP" ]; then
+            mkdir -p extracted
+            unzip -q "$ZIP" -d extracted
+
+            while IFS= read -r -d '' d; do
+              parent="$(dirname "$d")"
+              if [ -d "$parent/backend" ]; then
+                P="$parent"
+                break
+              fi
+            done < <(find extracted -maxdepth 5 -type d -name android -print0)
+
+          elif [ -d voidchat/android ] && [ -d voidchat/backend ]; then
+            P=voidchat
+          elif [ -d android ] && [ -d backend ]; then
+            P=.
+          fi
+
+          if [ -z "$P" ]; then
+            echo "::error::P2 project not found. Check ZIP name and folder structure."
             exit 1
           fi
 
-          mkdir -p extracted
-          unzip -q "$ZIP_NAME" -d extracted
+          test -f "$P/android/settings.gradle.kts"
+          test -f "$P/android/app/build.gradle.kts"
+          test -d "$P/backend"
 
-          P="extracted/voidchat"
-
-          test -f "$P/android/settings.gradle.kts" || {
-            echo "::error::P2 Android project not found"
-            exit 1
-          }
-
-          test -f "$P/android/app/build.gradle.kts" || {
-            echo "::error::Android app Gradle file not found"
-            exit 1
-          }
-
-          echo "Project extracted successfully."
+          echo "dir=$P" >> "$GITHUB_OUTPUT"
+          echo "Using P2 project: $P"
 
       - uses: actions/setup-java@v4
         with:
@@ -61,45 +67,68 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run unit tests
-        working-directory: extracted/voidchat/android
+      - name: Unit tests
+        shell: bash
         env:
+          PROJECT: ${{ steps.proj.outputs.dir }}
           VOIDCHAT_API_BASE_URL: ${{ vars.VOIDCHAT_API_BASE_URL }}
         run: |
-          gradle :app:testDebugUnitTest --stacktrace
+          set -euo pipefail
+          cd "$PROJECT/android"
+          set -o pipefail
+          gradle :app:testDebugUnitTest --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-unit-test.log"
+
+      - name: Upload unit-test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-log
+          path: ${{ runner.temp }}/android-unit-test.log
+          if-no-files-found: ignore
 
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract P2 project
+      - name: Locate P2 project
+        id: proj
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "::error::P2 ZIP not found: $ZIP_NAME"
+          ZIP="Void chat p2.zip"
+          P=""
+
+          if [ -f "$ZIP" ]; then
+            mkdir -p extracted
+            unzip -q "$ZIP" -d extracted
+
+            while IFS= read -r -d '' d; do
+              parent="$(dirname "$d")"
+              if [ -d "$parent/backend" ]; then
+                P="$parent"
+                break
+              fi
+            done < <(find extracted -maxdepth 5 -type d -name android -print0)
+
+          elif [ -d voidchat/android ] && [ -d voidchat/backend ]; then
+            P=voidchat
+          elif [ -d android ] && [ -d backend ]; then
+            P=.
+          fi
+
+          if [ -z "$P" ]; then
+            echo "::error::P2 project not found."
             exit 1
           fi
 
-          mkdir -p extracted
-          unzip -q "$ZIP_NAME" -d extracted
+          test -f "$P/android/settings.gradle.kts"
+          test -f "$P/android/app/build.gradle.kts"
+          test -d "$P/backend"
 
-          P="extracted/voidchat"
-
-          test -f "$P/android/settings.gradle.kts" || {
-            echo "::error::P2 Android project not found"
-            exit 1
-          }
-
-          test -f "$P/android/app/build.gradle.kts" || {
-            echo "::error::Android app Gradle file not found"
-            exit 1
-          }
-
-          echo "P2 project selected successfully."
+          echo "dir=$P" >> "$GITHUB_OUTPUT"
+          echo "Using P2 project: $P"
 
       - uses: actions/setup-java@v4
         with:
@@ -114,34 +143,125 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build P2 debug APK
-        working-directory: extracted/voidchat/android
+      - name: Firebase config (optional)
+        shell: bash
         env:
-          VOIDCHAT_API_BASE_URL: ${{ vars.VOIDCHAT_API_BASE_URL }}
+          PROJECT: ${{ steps.proj.outputs.dir }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
-          gradle :app:assembleDebug --stacktrace
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::warning::Firebase config missing. Push notifications will not be enabled."
+            exit 0
+          fi
+
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "$PROJECT/android/app/google-services.json"
+
+          python3 - "$PROJECT/android/app/google-services.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          pkgs = [
+              c["client_info"]["android_client_info"]["package_name"]
+              for c in d.get("client", [])
+          ]
+          if "com.voidchat.app" not in pkgs:
+              print("::error::Firebase package ID mismatch")
+              sys.exit(1)
+          print("Firebase package verified.")
+          PY
+
+      - name: Build P2 APK
+        shell: bash
+        env:
+          PROJECT: ${{ steps.proj.outputs.dir }}
+          VOIDCHAT_API_BASE_URL: ${{ vars.VOIDCHAT_API_BASE_URL }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          count=0
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!v:-}" ]; then
+              count=$((count + 1))
+            fi
+          done
+
+          if [ "$count" -eq 4 ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/voidchat.jks"
+            export VOIDCHAT_KEYSTORE_FILE="$RUNNER_TEMP/voidchat.jks"
+            export VOIDCHAT_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            export VOIDCHAT_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            export VOIDCHAT_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          elif [ "$count" -eq 0 ]; then
+            echo "::warning::Temporary debug signing key will be used. Updating an existing installation may fail."
+          else
+            echo "::error::Set all four Android signing secrets or none."
+            exit 1
+          fi
+
+          cd "$PROJECT/android"
+          set -o pipefail
+          gradle :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-build.log"
 
       - name: Verify APK
         id: apk
         shell: bash
+        env:
+          PROJECT: ${{ steps.proj.outputs.dir }}
         run: |
           set -euo pipefail
 
-          DIR="extracted/voidchat/android/app/build/outputs/apk/debug"
-
+          DIR="$PROJECT/android/app/build/outputs/apk/debug"
           mapfile -t APKS < <(find "$DIR" -maxdepth 1 -type f -name '*.apk')
 
           if [ "${#APKS[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one APK, found ${#APKS[@]}"
+            echo "::error::Expected one APK, found ${#APKS[@]}"
             exit 1
           fi
 
-          mkdir -p release
-          cp "${APKS[0]}" release/Void-chat-P2.apk
+          APK="${APKS[0]}"
+          GRADLE="$PROJECT/android/app/build.gradle.kts"
 
-          echo "APK created:"
-          ls -lh release/Void-chat-P2.apk
+          WANT_CODE="$(grep -E '^\s*versionCode\s*=' "$GRADLE" | head -1 | grep -oE '[0-9]+')"
+          WANT_NAME="$(grep -E '^\s*versionName\s*=' "$GRADLE" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          WANT_ID="$(grep -E '^\s*applicationId\s*=' "$GRADLE" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+
+          BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$APK" | grep "^package:")"
+
+          GOT_ID="$(echo "$BADGING" | sed -E "s/.*name='([^']+)'.*/\1/")"
+          GOT_CODE="$(echo "$BADGING" | sed -E "s/.*versionCode='([^']+)'.*/\1/")"
+          GOT_NAME="$(echo "$BADGING" | sed -E "s/.*versionName='([^']+)'.*/\1/")"
+
+          [ "$GOT_ID" = "com.voidchat.app" ] || {
+            echo "::error::Wrong package ID: $GOT_ID"
+            exit 1
+          }
+
+          [ "$GOT_ID" = "$WANT_ID" ] &&
+          [ "$GOT_CODE" = "$WANT_CODE" ] &&
+          [ "$GOT_NAME" = "$WANT_NAME" ] || {
+            echo "::error::APK version does not match Gradle configuration."
+            exit 1
+          }
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/cert.txt"
+
+          mkdir -p release
+          cp "$APK" release/Void-chat-P2.apk
+
+          {
+            echo "### VOID CHAT P2 APK"
+            echo "- Package: $GOT_ID"
+            echo "- Version: $GOT_NAME"
+            echo "- Version code: $GOT_CODE"
+            echo "- Certificate:"
+            echo '```'
+            grep "SHA-256 digest" "$RUNNER_TEMP/cert.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
           echo "path=release/Void-chat-P2.apk" >> "$GITHUB_OUTPUT"
 
@@ -150,4 +270,11 @@ jobs:
           name: void-chat-p2-apk
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
-          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log
+          path: ${{ runner.temp }}/android-build.log
+          if-no-files-found: ignore
