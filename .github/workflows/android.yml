@@ -1,44 +1,52 @@
 
-name: Android APK
-
-# Supported repository layouts:
-# 1. ZIP at repository root
-# 2. ./voidchat directory
-# 3. android/ and backend/ at repository root
+name: VOID CHAT P2 - Android APK
 
 on:
   push:
+    branches: [main, master]
   pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  ZIP_NAME: void-chat-phase1.zip
+  ZIP_NAME: "Void chat p2.zip"
 
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Locate project
-        id: proj
+      - name: Extract P2 project
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f "$ZIP_NAME" ]; then
-            rm -rf extracted && mkdir extracted && unzip -q "$ZIP_NAME" -d extracted
-            P=extracted/voidchat
-          elif [ -d voidchat/android ]; then
-            P=voidchat
-          else
-            P=.
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "::error::P2 ZIP not found: $ZIP_NAME"
+            exit 1
           fi
-          test -d "$P/android" || { echo "::error::android directory not found in '$P'"; exit 1; }
-          echo "Project directory: $P"
-          echo "dir=$P" >> "$GITHUB_OUTPUT"
+
+          mkdir -p extracted
+          unzip -q "$ZIP_NAME" -d extracted
+
+          P="extracted/voidchat"
+
+          test -f "$P/android/settings.gradle.kts" || {
+            echo "::error::P2 Android project not found"
+            exit 1
+          }
+
+          test -f "$P/android/app/build.gradle.kts" || {
+            echo "::error::Android app Gradle file not found"
+            exit 1
+          }
+
+          echo "Project extracted successfully."
 
       - uses: actions/setup-java@v4
         with:
@@ -53,37 +61,45 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Unit tests
-        shell: bash
+      - name: Run unit tests
+        working-directory: extracted/voidchat/android
         env:
-          PROJECT: ${{ steps.proj.outputs.dir }}
           VOIDCHAT_API_BASE_URL: ${{ vars.VOIDCHAT_API_BASE_URL }}
         run: |
-          set -euo pipefail
-          cd "$PROJECT/android"
           gradle :app:testDebugUnitTest --stacktrace
 
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Locate project
-        id: proj
+      - name: Extract P2 project
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f "$ZIP_NAME" ]; then
-            rm -rf extracted && mkdir extracted && unzip -q "$ZIP_NAME" -d extracted
-            P=extracted/voidchat
-          elif [ -d voidchat/android ]; then
-            P=voidchat
-          else
-            P=.
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "::error::P2 ZIP not found: $ZIP_NAME"
+            exit 1
           fi
-          test -d "$P/android" || { echo "::error::android directory not found in '$P'"; exit 1; }
-          echo "Project directory: $P"
-          echo "dir=$P" >> "$GITHUB_OUTPUT"
+
+          mkdir -p extracted
+          unzip -q "$ZIP_NAME" -d extracted
+
+          P="extracted/voidchat"
+
+          test -f "$P/android/settings.gradle.kts" || {
+            echo "::error::P2 Android project not found"
+            exit 1
+          }
+
+          test -f "$P/android/app/build.gradle.kts" || {
+            echo "::error::Android app Gradle file not found"
+            exit 1
+          }
+
+          echo "P2 project selected successfully."
 
       - uses: actions/setup-java@v4
         with:
@@ -98,35 +114,40 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        shell: bash
+      - name: Build P2 debug APK
+        working-directory: extracted/voidchat/android
         env:
-          PROJECT: ${{ steps.proj.outputs.dir }}
           VOIDCHAT_API_BASE_URL: ${{ vars.VOIDCHAT_API_BASE_URL }}
         run: |
           set -euo pipefail
-          cd "$PROJECT/android"
           gradle :app:assembleDebug --stacktrace
 
-      - name: Locate APK
+      - name: Verify APK
         id: apk
         shell: bash
-        env:
-          PROJECT: ${{ steps.proj.outputs.dir }}
         run: |
           set -euo pipefail
-          DIR="$PROJECT/android/app/build/outputs/apk/debug"
-          ls -l "$DIR"
-          mapfile -t APKS < <(find "$DIR" -maxdepth 1 -name '*.apk')
+
+          DIR="extracted/voidchat/android/app/build/outputs/apk/debug"
+
+          mapfile -t APKS < <(find "$DIR" -maxdepth 1 -type f -name '*.apk')
+
           if [ "${#APKS[@]}" -ne 1 ]; then
-            echo "::error::expected exactly one APK in $DIR, found ${#APKS[@]}"
+            echo "::error::Expected exactly one APK, found ${#APKS[@]}"
             exit 1
           fi
-          echo "APK: ${APKS[0]}"
-          echo "path=${APKS[0]}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p release
+          cp "${APKS[0]}" release/Void-chat-P2.apk
+
+          echo "APK created:"
+          ls -lh release/Void-chat-P2.apk
+
+          echo "path=release/Void-chat-P2.apk" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: void-chat-debug-apk
+          name: void-chat-p2-apk
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
+          retention-days: 14
